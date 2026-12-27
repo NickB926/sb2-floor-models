@@ -1,6 +1,7 @@
 # Makes the gallery and one page per model from models.json.
 # New model: put scene.json and cover.jpg in a folder named after its slug, add it to the TOP of models.json, run: py build.py
 import json, html, os
+import hashlib
 BASE = 'https://nickb926.github.io/sb2-floor-models/'
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 M = json.load(open('models.json', encoding='utf8')); e = html.escape
@@ -17,6 +18,7 @@ def head(title, about, url, img, up):
 <link href="https://fonts.googleapis.com/css2?family=Marcellus&family=Nunito+Sans:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{up}style.css"></head>'''
 for m in M:
+    V = hashlib.sha1(open('viewer.js', 'rb').read() + open(m['slug'] + '/scene.json', 'rb').read()).hexdigest()[:8]  # new address whenever they change, so browsers don't mix old and new
     cfg = json.dumps(m, separators=(',', ':')).replace('<', '\\u003c')
     mode = f'<div class="set" id="mode"><button id="m-after" aria-pressed="true">{e(m["compare"][0])}</button><button id="m-before" aria-pressed="false">{e(m["compare"][1])}</button></div>' if m.get('compare') else ''
     open(m['slug'] + '/index.html', 'w', encoding='utf8', newline='\n').write(head(m['title'], f"{m['where']}. Spin it around in 3D. {m['about']}", BASE + m['slug'] + '/', BASE + m['slug'] + '/cover.jpg', '../') + f'''<body class="viewer">
@@ -24,8 +26,8 @@ for m in M:
 <header><a href="../">All models</a><h1>{e(m['title'])}</h1><p>{e(m['where'])}. Drag to spin, scroll or pinch to zoom, right-drag or two fingers to move.</p></header>
 <div id="wait" role="status">Loading the floor…</div>
 <nav>{mode}<div class="set" id="views"></div><small>{e(FOOT)}</small></nav>
-<script>const MODEL={cfg};</script>
-<script src="../lib/three.min.js"></script><script src="../lib/OrbitControls.js"></script><script src="../viewer.js"></script>
+<script>const MODEL={cfg}, VERSION='{V}';</script>
+<script src="../lib/three.min.js"></script><script src="../lib/OrbitControls.js"></script><script src="../viewer.js?v={V}"></script>
 </body></html>
 ''')
 cards = ''.join(f'<a class="card" href="{m["slug"]}/"><img src="{m["slug"]}/cover.jpg" alt="" width="1600" height="900"><span><b>{e(m["title"])}</b><i>{e(m["where"])}</i>{e(m["about"])}</span></a>\n' for m in M)

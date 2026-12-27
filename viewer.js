@@ -5,7 +5,7 @@ const O=MODEL.origin; // game position of the model's centre
 const HORIZON=0x34486f;
 
 async function load(){
-  const r=await fetch('scene.json'); if(!r.ok) throw Error('scene '+r.status);
+  const r=await fetch('scene.json?v='+VERSION); if(!r.ok) throw Error('scene '+r.status);
   const rd=r.body.getReader(), parts=[]; let n=0;
   for(;;){const {done,value}=await rd.read(); if(done)break; parts.push(value); n+=value.length; wait.textContent='Loading the floor… '+(n/1e6).toFixed(1)+' MB'}
   return JSON.parse(await new Blob(parts).text());
@@ -23,19 +23,19 @@ const G=[flat(new THREE.BoxGeometry(1,1,1)),wedge(),corner(),flat(new THREE.Icos
   flat(new THREE.CylinderGeometry(h,h,1,12).rotateZ(Math.PI/2)),flat(new THREE.CylinderGeometry(h,h,1,12)),flat(new THREE.CylinderGeometry(.12,h,1,6)),flat(new THREE.IcosahedronGeometry(h,0))]; // 7: small bulbs, fewer faces
 
 // stone, wood and paving detail plus the lamp light, worked out from the position in the world
-const glow={value:null}, on={value:1};
+const glow={value:null}, on={value:1}, fine={value:1};
 function matte(o){
   const m=new THREE.MeshLambertMaterial(o);
   m.onBeforeCompile=s=>{
-    s.uniforms.glow=glow; s.uniforms.lampOn=on;
+    s.uniforms.glow=glow; s.uniforms.lampOn=on; s.uniforms.fine=fine;
     s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nattribute float mat; varying float vM; varying vec3 vW,vN;')
       .replace('#include <begin_vertex>','#include <begin_vertex>\nvM=mat; vec4 wq=vec4(position,1.); vec3 wn=normal;\n#ifdef USE_INSTANCING\nwq=instanceMatrix*wq; mat3 im=mat3(instanceMatrix); wn=im*(wn/vec3(dot(im[0],im[0]),dot(im[1],im[1]),dot(im[2],im[2])));\n#endif\nvW=wq.xyz; vN=normalize(wn);');
     s.fragmentShader=s.fragmentShader.replace('#include <common>',`#include <common>
-varying float vM; varying vec3 vW,vN; uniform sampler2D glow; uniform float lampOn;
+varying float vM; varying vec3 vW,vN; uniform sampler2D glow; uniform float lampOn,fine;
 float hs(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1,0)),f.x),mix(hs(i+vec2(0,1)),hs(i+vec2(1,1)),f.x),f.y);}`)
     .replace('#include <color_fragment>',`#include <color_fragment>
-{ vec3 an=abs(vN); vec2 u=an.y>.6?vW.xz:(an.x>an.z?vW.zy:vW.xy); float d=1., far=clamp(1.-fwidth(u.x)*1.5,0.,1.);
+if(fine>.5){ vec3 an=abs(vN); vec2 u=an.y>.6?vW.xz:(an.x>an.z?vW.zy:vW.xy); float d=1., far=clamp(1.-fwidth(u.x)*1.5,0.,1.);
 if(vM>.5&&vM<1.5) d=.8+.4*ns(u*.7)*(.6+.8*ns(u*2.3));
 else if(vM>1.5&&vM<2.5) d=.86+.28*ns(u*vec2(.6,5.));
 else if(vM>2.5&&vM<3.5){ vec2 g=u*.42,i=floor(g),f=fract(g); float a=9.,b=9.,id=0.; for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){vec2 o=vec2(x,y),q=o+.15+.7*vec2(hs(i+o),hs(i+o+7.))-f; float l=dot(q,q); if(l<a){b=a;a=l;id=hs(i+o+3.);}else if(l<b)b=l;} float e=smoothstep(.02,.16,sqrt(b)-sqrt(a)); d=an.y>.6?mix(.88,(.62+.38*e)*(.85+.3*id),far):.75; }
@@ -47,30 +47,47 @@ gl_FragColor = vec4( outgoingLight`);
   };
   return m;
 }
-const solidM=matte({color:0xffffff}), clearM=matte({color:0xffffff,transparent:true,opacity:.5,depthWrite:false}), neonM=new THREE.MeshBasicMaterial({color:0xffffff,fog:true});
+const solidV=matte({vertexColors:true}), clearV=matte({vertexColors:true,transparent:true,opacity:.5,depthWrite:false}), neonV=new THREE.MeshBasicMaterial({vertexColors:true,fog:true});
+const solidM=matte({color:0xffffff}), neonM=new THREE.MeshBasicMaterial({color:0xffffff,fog:true});
 
 const scene=new THREE.Scene(), gr={0:new THREE.Group,1:new THREE.Group,off:new THREE.Group}; scene.add(gr[0],gr[1],gr.off);
-const lamps=[], lit=[]; let ids=[];
+const lamps=[], lit=[], blocks=[];
 
 function build(S){
-  const n=S.parts.length/9, b={}, P=S.parts, col=S.cols.map(c=>new THREE.Color('#'+c));
+  // Join the pieces of each block of the map into a few big meshes. S.far and S.near say which sides of a piece
+  // can be seen from a distance and which only from close by; sides nobody can see are left out.
+  const cell=165, P=S.parts, n=P.length/9, col=S.cols.map(c=>new THREE.Color('#'+c)), tri=[2,1,0,0,0,0,0,0], b={};
   for(let i=0;i<n;i++){
-    const o=i*9, m=P[o+2], f=P[o+3], k=f&3, t=f>>2, sh=P[o]===3&&Math.min(S.sizes[P[o+7]*3],S.sizes[P[o+7]*3+1],S.sizes[P[o+7]*3+2])<75?7:P[o];
-    const put=(g,mm,c)=>{const key=g+'|'+sh+'|'+(mm===6?'n':t?'t':'s'); (b[key]=b[key]||[]).push([i,mm,c])};
-    if(k===2){put(1,6,0xe09a50); put('off',m,null); lit.push(i)} else put(k,m,null);
+    const o=i*9, m=P[o+2], k=P[o+3]&3, t=P[o+3]>>2&1, z=P[o+7]*3, sz=S.sizes, small=Math.min(sz[z],sz[z+1],sz[z+2]), big=Math.max(sz[z],sz[z+1],sz[z+2])*.02;
+    const sh=P[o]===3&&small<75?7:P[o], where=Math.floor(P[o+4]*.02/cell)+','+Math.floor(P[o+6]*.02/cell);
+    const put=(g,mm,c,mask,range)=>{if(!mask)return; const key=g+'|'+(mm===6?'n':t?'t':'s')+'|'+range+'|'+where; (b[key]=b[key]||[]).push([i,sh,mm,c,mask])};
+    const both=(g,mm,c)=>{const f=t?255:S.far[i]; put(g,mm,c,f,big<.7?0:big<1.6?1:big<5?2:3); put(g,mm,c,t?0:S.near[i],0)};
+    if(k===2){both(1,6,0xe09a50); both('off',m,null); lit.push(i)} else both(k,m,null);
     if(k===1&&m===6&&sh===0) lamps.push(i);
   }
-  const M=new THREE.Matrix4,p=new THREE.Vector3,q=new THREE.Quaternion,s=new THREE.Vector3,c=new THREE.Color;
+  const M=new THREE.Matrix4,p=new THREE.Vector3,q=new THREE.Quaternion,s=new THREE.Vector3,v=new THREE.Vector3,c=new THREE.Color;
+  const faces=(sh,mask)=>{const all=G[sh].attributes.position.count/3, per=tri[sh], out=[]; for(let f=0;f<all;f++) if(!per||mask>>Math.floor(f/per)&1) out.push(f); return out};
   for(const key in b){
-    const [g,sh,kind]=key.split('|'), L=b[key], me=new THREE.InstancedMesh(G[sh].clone(),kind==='n'?neonM:kind==='t'?clearM:solidM,L.length), mat=new Float32Array(L.length);
-    L.forEach(([i,mm,over],j)=>{
+    const [g,kind,range]=key.split('|'), L=b[key]; let count=0, tris=0; for(const e of L){const f=faces(e[1],e[4]).length; tris+=f*3; count+=tri[e[1]]===2?f*2:f*3}
+    const pos=new Float32Array(count*3), nor=new Int8Array(count*4), cl=new Uint8Array(count*4), mat=new Uint8Array(count), ind=new Uint32Array(tris); let w=0, x=0;
+    for(const [i,sh,mm,over,mask] of L){
       const o=i*9,z=P[o+7]*3,r=P[o+8]*4; p.set(P[o+4],P[o+5],P[o+6]).multiplyScalar(.02);
-      s.set(S.sizes[z],S.sizes[z+1],S.sizes[z+2]).multiplyScalar(.02); if(+sh===3||+sh===7){const d=Math.min(s.x,s.y,s.z);s.set(d,d,d)}
-      q.set(S.rots[r],S.rots[r+1],S.rots[r+2],S.rots[r+3]).normalize();
-      me.setMatrixAt(j,M.compose(p,q,s)); me.setColorAt(j,over!==null?c.set(over):col[P[o+1]]); mat[j]=mm;
-    });
-    me.geometry.setAttribute('mat',new THREE.InstancedBufferAttribute(mat,1));
-    me.userData.ids=L.map(e=>e[0]); me.frustumCulled=false; me.castShadow=kind==='s'; me.receiveShadow=kind==='s'; gr[g].add(me);
+      s.set(S.sizes[z],S.sizes[z+1],S.sizes[z+2]).multiplyScalar(.02); if(sh===3||sh===7){const d=Math.min(s.x,s.y,s.z);s.set(d,d,d)}
+      q.set(S.rots[r],S.rots[r+1],S.rots[r+2],S.rots[r+3]).normalize(); M.compose(p,q,s); if(over!==null) c.set(over); else c.copy(col[P[o+1]]);
+      const gp=G[sh].attributes.position, gn=G[sh].attributes.normal;
+      const quad=tri[sh]===2; // box sides share corners: four points in place of six
+      for(const f of faces(sh,mask)) for(let j=f*3;j<f*3+3;j++){
+        if(quad&&f%2&&j%3!==1){ind[x++]=w-2; continue}
+        ind[x++]=w;
+        v.fromBufferAttribute(gp,j).applyMatrix4(M).toArray(pos,w*3);
+        v.fromBufferAttribute(gn,j).divide(s).normalize().applyQuaternion(q); nor[w*4]=v.x*127;nor[w*4+1]=v.y*127;nor[w*4+2]=v.z*127;
+        cl[w*4]=c.r*255;cl[w*4+1]=c.g*255;cl[w*4+2]=c.b*255;cl[w*4+3]=255; mat[w++]=mm;
+      }
+    }
+    const geo=new THREE.BufferGeometry; geo.setAttribute('position',new THREE.BufferAttribute(pos,3)); geo.setAttribute('normal',new THREE.BufferAttribute(nor,4,true));
+    geo.setAttribute('color',new THREE.BufferAttribute(cl,4,true)); geo.setAttribute('mat',new THREE.BufferAttribute(mat,1)); geo.setIndex(new THREE.BufferAttribute(ind,1)); geo.computeBoundingSphere();
+    const me=new THREE.Mesh(geo,kind==='n'?neonV:kind==='t'?clearV:solidV); blocks.push([me,geo.boundingSphere,+range]);
+    me.castShadow=kind==='s'&&range>1; me.receiveShadow=kind==='s'; me.matrixAutoUpdate=false; gr[g].add(me);
   }
   for(const e of S.meshes){
     if(!e.i.length) continue;
@@ -108,10 +125,15 @@ if(MODEL.aurora) for(let k=0;k<3;k++){
   m.position.set(-20+k*60,265+k*22,-330-k*90); gr[1].add(m);
 }
 
-const R=new THREE.WebGLRenderer({canvas:$('view'),antialias:true,powerPreference:'high-performance'});
-R.setPixelRatio(Math.min(devicePixelRatio,1.75)); R.shadowMap.enabled=true; R.shadowMap.type=THREE.PCFSoftShadowMap; R.shadowMap.autoUpdate=false;
+// Quality steps down by itself when frames take too long. Each step: resolution, how far small things show, surface detail.
+const STEPS=[[1.5,1,1],[1,.8,1],[.75,.6,1],[.6,.45,0],[.45,.35,0]], RANGE=[150,330,800,Infinity];
+let step=devicePixelRatio>=2&&matchMedia('(pointer:coarse)').matches?1:0, sharp=true, dirty=true, soft=false; // soft: no graphics chip
+let R; try{R=new THREE.WebGLRenderer({canvas:$('view'),antialias:devicePixelRatio<2,powerPreference:'high-performance'})}catch(e){wait.textContent='This browser can\'t show 3D right now. Turn on hardware acceleration in its settings, or try another browser.';throw e}
+R.shadowMap.enabled=true; R.shadowMap.type=THREE.PCFShadowMap; R.shadowMap.autoUpdate=false;
+{const gl=R.getContext(),x=gl.getExtension('WEBGL_debug_renderer_info'),name=x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):'';
+ if(/swiftshader|llvmpipe|software|basic render/i.test(name)){step=3;soft=true;pixels(false);const w=document.createElement('p');w.textContent='Your browser has hardware acceleration turned off, so this will be slow. Turn it on in the browser settings and reload.';document.querySelector('header').append(w)}}
 scene.add(new THREE.HemisphereLight(0xa9bfe8,0x4a4a5c,.82));
-const moon=new THREE.DirectionalLight(0xd9e4ff,.62); moon.position.set(-330,520,260); moon.castShadow=true; moon.shadow.mapSize.set(4096,4096); moon.shadow.bias=-.0006; moon.shadow.normalBias=.6;
+const moon=new THREE.DirectionalLight(0xd9e4ff,.62); moon.position.set(-330,520,260); moon.castShadow=true; moon.shadow.mapSize.setScalar(matchMedia('(pointer:coarse)').matches?2048:4096); moon.shadow.bias=-.0006; moon.shadow.normalBias=.6;
 Object.assign(moon.shadow.camera,{left:-560,right:560,top:560,bottom:-560,near:50,far:1500}); moon.target.position.set(90,0,0); scene.add(moon,moon.target);
 
 const cam=new THREE.PerspectiveCamera(50,1,1,6000), ctl=new THREE.OrbitControls(cam,R.domElement);
@@ -123,14 +145,37 @@ let fly=null;
 function go(v,jump){const [p,t]=v; let q=p.clone(); if(innerWidth<innerHeight) q=t.clone().add(p.clone().sub(t).multiplyScalar(1.45)); if(jump||still){cam.position.copy(q);ctl.target.copy(t)}else fly={p0:cam.position.clone(),t0:ctl.target.clone(),p1:q,t1:t,s:performance.now()}}
 for(const k in VIEWS){const b=document.createElement('button'); b.id='v-'+k.toLowerCase().replace(/ /g,'-'); b.textContent=k; b.onclick=()=>{ctl.autoRotate=k===HOME&&!still;go(VIEWS[k])}; $('views').append(b)}
 R.domElement.addEventListener('pointerdown',()=>{ctl.autoRotate=false;fly=null}); R.domElement.addEventListener('wheel',()=>{fly=null},{passive:true});
-function mode(a){gr[1].visible=a;gr.off.visible=!a;on.value=a?1:0;if(MODEL.compare){$('m-after').setAttribute('aria-pressed',a);$('m-before').setAttribute('aria-pressed',!a)}R.shadowMap.needsUpdate=true}
+function mode(a){gr[1].visible=a;gr.off.visible=!a;on.value=a?1:0;if(MODEL.compare){$('m-after').setAttribute('aria-pressed',a);$('m-before').setAttribute('aria-pressed',!a)}R.shadowMap.needsUpdate=true;dirty=true}
 if(MODEL.compare){$('m-after').onclick=()=>mode(true);$('m-before').onclick=()=>mode(false)}
-function size(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.setViewOffset(innerWidth,innerHeight,0,Math.min(60,innerHeight*.06),innerWidth,innerHeight);cam.updateProjectionMatrix()} addEventListener('resize',size); size();
+function pixels(full){sharp=full; fine.value=full&&!soft?1:STEPS[step][2]; R.setPixelRatio(Math.min(devicePixelRatio,full?STEPS[Math.min(step,1)][0]:STEPS[step][0]))}
+function size(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.setViewOffset(innerWidth,innerHeight,0,Math.min(60,innerHeight*.06),innerWidth,innerHeight);cam.updateProjectionMatrix();dirty=true} addEventListener('resize',size); pixels(true); size();
+function lod(){const far=STEPS[step][1]; for(const [m,s,r] of blocks) m.visible=r===3||cam.position.distanceTo(s.center)-s.radius<RANGE[r]*far}
+let baked=false;
+function draw(){
+  if(R.shadowMap.needsUpdate) for(const b of blocks) b[0].visible=true; // shadows are baked once, with everything in place
+  else lod();
+  baked=R.shadowMap.needsUpdate; sky.position.copy(cam.position); R.render(scene,cam); if(baked){lod();R.render(scene,cam)}
+}
+ctl.addEventListener('change',()=>{dirty=true});
+addEventListener('focus',()=>{fails.fill(0)});
+let last=0, times=[], rest=0; const fails=[0,0,0,0,0];
 function frame(n){
-  requestAnimationFrame(frame); if(!still) time.value=n/1000;
-  if(fly){const u=Math.min(1,(n-fly.s)/1400),e=u*u*(3-2*u);cam.position.lerpVectors(fly.p0,fly.p1,e);ctl.target.lerpVectors(fly.t0,fly.t1,e);if(u===1)fly=null}
-  ctl.update(); sky.position.copy(cam.position); R.render(scene,cam);
+  requestAnimationFrame(frame); const dt=n-last; last=n;
+  if(fly){const u=Math.min(1,(n-fly.s)/1400),e=u*u*(3-2*u);cam.position.lerpVectors(fly.p0,fly.p1,e);ctl.target.lerpVectors(fly.t0,fly.t1,e);if(u===1)fly=null;dirty=true}
+  ctl.update();
+  if(!dirty){ // nothing moved: draw one sharp picture, then stop working
+    if(rest>=0&&(rest+=dt)>250){rest=-1; if(!sharp){pixels(true);draw()}}
+    times=[]; return;
+  }
+  dirty=false; rest=0; if(!still) time.value=n/1000;
+  if(sharp&&step>0) pixels(false);
+  draw();
+  if(dt>700||baked){times=[];baked=false;return}
+  times.push(dt); const n2=times.length; if(n2<6) return;
+  const mid=[...times].sort((a,b)=>a-b)[n2>>1]; // the middle frame time, so a single hiccup doesn't count
+  if(mid>36&&(n2>=14||mid>90)&&step<STEPS.length-1){fails[step]++; step=Math.min(STEPS.length-1,step+(mid>60?2:1)); pixels(false); draw(); if(step>2) ctl.autoRotate=false; times=[]}
+  else if(n2>=45){if(mid<18&&step>0&&fails[step-1]<2){step--; pixels(false); draw()} times=[]}
 }
 go(VIEWS[HOME],true);
-load().then(S=>{build(S);mode(true);wait.remove();self.H={scene,gr,R,cam,ctl,VIEWS,at,go};requestAnimationFrame(frame)}).catch(e=>{console.error(e);wait.textContent='The model could not load. Reload the page to try again.'});
+load().then(S=>{build(S);mode(true);wait.remove();self.H={scene,gr,R,cam,ctl,VIEWS,at,go,lod,get step(){return step}};requestAnimationFrame(frame)}).catch(e=>{console.error(e);wait.textContent='The model could not load. Reload the page to try again.'});
 }
