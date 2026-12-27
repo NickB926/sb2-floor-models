@@ -22,33 +22,62 @@ function corner(){const a=[-h,-h,-h],b=[h,-h,-h],c=[h,-h,h],d=[-h,-h,h],t=[h,h,-
 const G=[flat(new THREE.BoxGeometry(1,1,1)),wedge(),corner(),flat(new THREE.IcosahedronGeometry(h,1)),
   flat(new THREE.CylinderGeometry(h,h,1,12).rotateZ(Math.PI/2)),flat(new THREE.CylinderGeometry(h,h,1,12)),flat(new THREE.CylinderGeometry(.12,h,1,6)),flat(new THREE.IcosahedronGeometry(h,0))]; // 7: small bulbs, fewer faces
 
-// stone, wood and paving detail plus the lamp light, worked out from the position in the world
-const glow={value:null}, on={value:1}, fine={value:1};
-function matte(o){
-  const m=new THREE.MeshLambertMaterial(o);
-  m.onBeforeCompile=s=>{
-    s.uniforms.glow=glow; s.uniforms.lampOn=on; s.uniforms.fine=fine;
-    s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nattribute float mat; varying float vM; varying vec3 vW,vN;')
-      .replace('#include <begin_vertex>','#include <begin_vertex>\nvM=mat; vec4 wq=vec4(position,1.); vec3 wn=normal;\n#ifdef USE_INSTANCING\nwq=instanceMatrix*wq; mat3 im=mat3(instanceMatrix); wn=im*(wn/vec3(dot(im[0],im[0]),dot(im[1],im[1]),dot(im[2],im[2])));\n#endif\nvW=wq.xyz; vN=normalize(wn);');
-    s.fragmentShader=s.fragmentShader.replace('#include <common>',`#include <common>
-varying float vM; varying vec3 vW,vN; uniform sampler2D glow; uniform float lampOn,fine;
-float hs(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
-float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hs(i),hs(i+vec2(1,0)),f.x),mix(hs(i+vec2(0,1)),hs(i+vec2(1,1)),f.x),f.y);}`)
-    .replace('#include <color_fragment>',`#include <color_fragment>
-if(fine>.5){ vec3 an=abs(vN); vec2 u=an.y>.6?vW.xz:(an.x>an.z?vW.zy:vW.xy); float d=1., far=clamp(1.-fwidth(u.x)*1.5,0.,1.);
-if(vM>.5&&vM<1.5) d=.8+.4*ns(u*.7)*(.6+.8*ns(u*2.3));
-else if(vM>1.5&&vM<2.5) d=.86+.28*ns(u*vec2(.6,5.));
-else if(vM>2.5&&vM<3.5){ vec2 g=u*.42,i=floor(g),f=fract(g); float a=9.,b=9.,id=0.; for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){vec2 o=vec2(x,y),q=o+.15+.7*vec2(hs(i+o),hs(i+o+7.))-f; float l=dot(q,q); if(l<a){b=a;a=l;id=hs(i+o+3.);}else if(l<b)b=l;} float e=smoothstep(.02,.16,sqrt(b)-sqrt(a)); d=an.y>.6?mix(.88,(.62+.38*e)*(.85+.3*id),far):.75; }
-else if(vM>3.5&&vM<4.5) d=.95+.08*ns(u*.8);
-diffuseColor.rgb*=d; }`)
-    .replace('gl_FragColor = vec4( outgoingLight',`vec3 lg=texture2D(glow,(vW.xz+350.)/800.).rgb; float hf=exp(-max(vW.y-11.,0.)*.085)*step(-4.,vW.y);
-outgoingLight+=diffuseColor.rgb*lg*hf*lampOn*(.55+.45*max(vN.y,0.));
-gl_FragColor = vec4( outgoingLight`);
-  };
-  return m;
+// Surface patterns, drawn once into one repeating picture (64 studs wide): stone, wood, paving, snow in its four channels.
+function patterns(){
+  const N=1024, out=new Uint8Array(N*N*4), rnd=(n,seed)=>{let x=seed*7919+13; const a=new Float32Array(n); for(let i=0;i<n;i++){x=(x*16807)%2147483647;a[i]=x/2147483647} return a};
+  const noise=(cx,cy,seed)=>{const g=rnd(cx*cy,seed); return (u,v)=>{u*=cx;v*=cy; const x=Math.floor(u),y=Math.floor(v); let f=u-x,h=v-y; f=f*f*(3-2*f);h=h*h*(3-2*h);
+    const x1=(x+1)%cx,y0=y*cx,y1=((y+1)%cy)*cx; return (g[y0+x]*(1-f)+g[y0+x1]*f)*(1-h)+(g[y1+x]*(1-f)+g[y1+x1]*f)*h}};
+  const a=noise(45,45,1), b=noise(147,147,2), w=noise(38,320,3), n=noise(51,51,4), C=27, px=rnd(C*C,5), py=rnd(C*C,6), tone=rnd(C*C,7);
+  for(let j=0,o=0;j<N;j++) for(let i=0;i<N;i++,o+=4){
+    const u=i/N,v=j/N, gx=u*C,gy=v*C,ix=Math.floor(gx),iy=Math.floor(gy); let d1=9,d2=9,t=0;
+    for(let y=iy-1;y<iy+2;y++) for(let x=ix-1;x<ix+2;x++){const k=((y+C)%C)*C+(x+C)%C, dx=x+.15+.7*px[k]-gx, dy=y+.15+.7*py[k]-gy, d=dx*dx+dy*dy; if(d<d1){d2=d1;d1=d;t=tone[k]}else if(d<d2)d2=d}
+    let e=Math.min(1,Math.max(0,(Math.sqrt(d2)-Math.sqrt(d1)-.02)/.14)); e=e*e*(3-2*e);
+    out[o]=(.8+.4*a(u,v)*(.6+.8*b(u,v)))*159; out[o+1]=(.86+.28*w(u,v))*159; out[o+2]=(.62+.38*e)*(.85+.3*t)*159; out[o+3]=(.95+.08*n(u,v))*159;
+  }
+  const x=new THREE.DataTexture(out,N,N,THREE.RGBAFormat); x.wrapS=x.wrapT=THREE.RepeatWrapping; x.magFilter=THREE.LinearFilter; x.minFilter=THREE.LinearMipmapLinearFilter; x.generateMipmaps=true; x.anisotropy=4; x.needsUpdate=true; return x;
 }
-const solidV=matte({vertexColors:true}), clearV=matte({vertexColors:true,transparent:true,opacity:.5,depthWrite:false}), neonV=new THREE.MeshBasicMaterial({vertexColors:true,fog:true});
-const solidM=matte({color:0xffffff}), neonM=new THREE.MeshBasicMaterial({color:0xffffff,fog:true});
+const SHADOW=matchMedia('(pointer:coarse)').matches?2048:4096;
+// One light shader for everything: sky and moon light per corner, then one look-up each for pattern, lamp light and moon shadow.
+const U={glow:{value:null},on:{value:1},pat:{value:patterns()},sh:{value:null},shM:{value:new THREE.Matrix4},moon:{value:new THREE.Vector3},fogC:{value:new THREE.Color(HORIZON)}}, on=U.on, glow=U.glow;
+const matte=o=>new THREE.ShaderMaterial({...o,uniforms:U,vertexShader:`
+attribute float mat; uniform mat4 shM; uniform vec3 moon; uniform float on;
+varying vec3 vC,vM,vS; varying vec4 vP; varying vec4 vU; varying vec2 vF;
+void main(){
+  vec4 w=vec4(position,1.); vec3 n=normal;
+#ifdef USE_INSTANCING
+  w=instanceMatrix*w; mat3 im=mat3(instanceMatrix); n=im*(n/vec3(dot(im[0],im[0]),dot(im[1],im[1]),dot(im[2],im[2])));
+#endif
+  n=normalize(n);
+#ifdef USE_COLOR
+  vec3 c=color.rgb;
+#elif defined(USE_INSTANCING_COLOR)
+  vec3 c=instanceColor;
+#else
+  vec3 c=vec3(1.);
+#endif
+  vC=c*mix(vec3(.290,.290,.361),vec3(.663,.749,.910),n.y*.5+.5)*.82;
+  vM=c*vec3(.851,.894,1.)*.62*max(dot(n,moon),0.);
+  vec4 s=shM*vec4(w.xyz+n*.6,1.); vS=s.xyz; vS.z-=.0006;
+  vec3 a=abs(n); vec2 u=a.y>.6?w.xz:(a.x>a.z?w.zy:w.xy);
+  float m=mat+.5; vP=vec4(m>1.&&m<2.,m>2.&&m<3.,m>3.&&m<4.&&a.y>.6,m>4.&&m<5.); // which pattern
+  float plain=m>3.&&m<4.&&a.y<=.6?.75:1.-dot(vP,vec4(1.));
+  vU=vec4(u/64.,(w.xz+350.)/800.); 
+  vec4 v=viewMatrix*w; vF=vec2(-v.z,plain); vG=c*on*(.55+.45*max(n.y,0.)); vH=w.y; gl_Position=projectionMatrix*v;
+}`.replace('varying vec2 vF;','varying vec2 vF; varying vec3 vG; varying float vH;'),fragmentShader:`
+varying vec3 vC,vM,vS,vG; varying vec4 vP,vU; varying vec2 vF; varying float vH;
+uniform sampler2D glow,pat,sh; uniform vec3 fogC; uniform float opacity;
+const vec4 K=vec4(1./(256.*256.*256.),1./(256.*256.),1./256.,1.)*(255./256.);
+float lit(vec2 p){return step(vS.z,dot(texture2D(sh,p),K));}
+void main(){
+  float d=dot(texture2D(pat,vU.xy),vP)*1.6037+vF.y;
+  vec3 c=vC;
+  if(vM.b>.004){ vec2 t=vS.xy*SHN-.5,f=fract(t); t=(floor(t)+.5)/SHN; float e=1./SHN;
+    c+=vM*mix(mix(lit(t),lit(t+vec2(e,0.)),f.x),mix(lit(t+vec2(0.,e)),lit(t+e),f.x),f.y); }
+  if(vH>-4.) c+=vG*texture2D(glow,vU.zw).rgb*exp(-max(vH-11.,0.)*.085);
+  gl_FragColor=vec4(mix(c*d,fogC,smoothstep(650.,2300.,vF.x)),ALPHA);
+}`.replace(/SHN/g,(SHADOW+'.')).replace('ALPHA',o.transparent?'.5':'1.')});
+const solidV=matte({vertexColors:true}), clearV=matte({vertexColors:true,transparent:true,depthWrite:false}), neonV=new THREE.MeshBasicMaterial({vertexColors:true,fog:true});
+const solidM=matte({}), neonM=new THREE.MeshBasicMaterial({color:0xffffff,fog:true});
 
 const scene=new THREE.Scene(), gr={0:new THREE.Group,1:new THREE.Group,off:new THREE.Group}; scene.add(gr[0],gr[1],gr.off);
 const lamps=[], lit=[], blocks=[];
@@ -114,7 +143,7 @@ function build(S){
 const sky=new THREE.Mesh(new THREE.SphereGeometry(3000,32,20),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:{b:{value:new THREE.Color(HORIZON)}},
   vertexShader:'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader:'varying vec3 d;uniform vec3 b;float h(vec3 p){return fract(sin(dot(p,vec3(12.98,78.23,37.7)))*43758.5);}void main(){vec3 n=normalize(d);vec3 c=mix(b,vec3(.045,.075,.17),smoothstep(0.,.6,n.y));vec3 g=n*140.,q=floor(g);float s=step(.9965,h(q))*smoothstep(.45,.1,length(fract(g)-.5));c+=s*smoothstep(.05,.3,n.y);gl_FragColor=vec4(c,1.);}'}));
-scene.add(sky); scene.fog=new THREE.Fog(HORIZON,650,2300);
+sky.renderOrder=1e5; scene.add(sky); scene.fog=new THREE.Fog(HORIZON,650,2300);
 const time={value:0};
 if(MODEL.aurora) for(let k=0;k<3;k++){
   const g=new THREE.PlaneGeometry(1100,130,90,1), a=g.attributes.position;
@@ -125,16 +154,18 @@ if(MODEL.aurora) for(let k=0;k<3;k++){
   m.position.set(-20+k*60,265+k*22,-330-k*90); gr[1].add(m);
 }
 
-// Quality steps down by itself when frames take too long. Each step: resolution, how far small things show, surface detail.
-const STEPS=[[1.5,1,1],[1,.8,1],[.75,.6,1],[.6,.45,0],[.45,.35,0]], RANGE=[150,330,800,Infinity];
+// Quality steps down by itself when frames take too long. Each step: pixels per screen pixel, how far small things show.
+const STEPS=[[2,1],[1.5,.8],[1.25,.6],[1,.45],[.8,.35]], RANGE=[150,330,800,Infinity];
 let step=devicePixelRatio>=2&&matchMedia('(pointer:coarse)').matches?1:0, sharp=true, dirty=true, soft=false; // soft: no graphics chip
-let R; try{R=new THREE.WebGLRenderer({canvas:$('view'),antialias:devicePixelRatio<2,powerPreference:'high-performance'})}catch(e){wait.textContent='This browser can\'t show 3D right now. Turn on hardware acceleration in its settings, or try another browser.';throw e}
-R.shadowMap.enabled=true; R.shadowMap.type=THREE.PCFShadowMap; R.shadowMap.autoUpdate=false;
-{const gl=R.getContext(),x=gl.getExtension('WEBGL_debug_renderer_info'),name=x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):'';
- if(/swiftshader|llvmpipe|software|basic render/i.test(name)){step=3;soft=true;pixels(false);const w=document.createElement('p');w.textContent='Your browser has hardware acceleration turned off, so this will be slow. Turn it on in the browser settings and reload.';document.querySelector('header').append(w)}}
+// Built-in and phone graphics are slow at smoothing edges, so there the picture is drawn plain while moving and extra fine once still.
+const chip=(()=>{try{const g=document.createElement('canvas').getContext('webgl'),x=g.getExtension('WEBGL_debug_renderer_info'),n=g.getParameter(x?x.UNMASKED_RENDERER_WEBGL:g.RENDERER);g.getExtension('WEBGL_lose_context')?.loseContext();return n}catch(e){return ''}})();
+const smooth=devicePixelRatio<2&&/nvidia|geforce|radeon.*(rx|pro)|apple m\d|arc\W/i.test(chip);
+let R; try{R=new THREE.WebGLRenderer({canvas:$('view'),antialias:smooth,powerPreference:'high-performance'})}catch(e){wait.textContent='This browser can\'t show 3D right now. Turn on hardware acceleration in its settings, or try another browser.';throw e}
+R.shadowMap.enabled=true; R.shadowMap.type=THREE.BasicShadowMap; R.shadowMap.autoUpdate=false;
+{if(/swiftshader|llvmpipe|software|basic render/i.test(chip)){step=3;soft=true;pixels(false);const w=document.createElement('p');w.textContent='Your browser has hardware acceleration turned off, so this will be slow. Turn it on in the browser settings and reload.';document.querySelector('header').append(w)}}
 scene.add(new THREE.HemisphereLight(0xa9bfe8,0x4a4a5c,.82));
-const moon=new THREE.DirectionalLight(0xd9e4ff,.62); moon.position.set(-330,520,260); moon.castShadow=true; moon.shadow.mapSize.setScalar(matchMedia('(pointer:coarse)').matches?2048:4096); moon.shadow.bias=-.0006; moon.shadow.normalBias=.6;
-Object.assign(moon.shadow.camera,{left:-560,right:560,top:560,bottom:-560,near:50,far:1500}); moon.target.position.set(90,0,0); scene.add(moon,moon.target);
+const moon=new THREE.DirectionalLight(0xd9e4ff,.62); moon.position.set(-330,520,260); moon.castShadow=true; moon.shadow.mapSize.setScalar(SHADOW); moon.shadow.bias=-.0006; moon.shadow.normalBias=.6;
+Object.assign(moon.shadow.camera,{left:-560,right:560,top:560,bottom:-560,near:50,far:1500}); moon.target.position.set(90,0,0); scene.add(moon,moon.target); U.moon.value.copy(moon.position).sub(moon.target.position).normalize();
 
 const cam=new THREE.PerspectiveCamera(50,1,1,6000), ctl=new THREE.OrbitControls(cam,R.domElement);
 Object.assign(ctl,{enableDamping:true,dampingFactor:.08,maxDistance:1100,minDistance:12,maxPolarAngle:1.53,autoRotate:!still,autoRotateSpeed:.45,screenSpacePanning:false});
@@ -147,14 +178,17 @@ for(const k in VIEWS){const b=document.createElement('button'); b.id='v-'+k.toLo
 R.domElement.addEventListener('pointerdown',()=>{ctl.autoRotate=false;fly=null}); R.domElement.addEventListener('wheel',()=>{fly=null},{passive:true});
 function mode(a){gr[1].visible=a;gr.off.visible=!a;on.value=a?1:0;if(MODEL.compare){$('m-after').setAttribute('aria-pressed',a);$('m-before').setAttribute('aria-pressed',!a)}R.shadowMap.needsUpdate=true;dirty=true}
 if(MODEL.compare){$('m-after').onclick=()=>mode(true);$('m-before').onclick=()=>mode(false)}
-function pixels(full){sharp=full; fine.value=full&&!soft?1:STEPS[step][2]; R.setPixelRatio(Math.min(devicePixelRatio,full?STEPS[Math.min(step,1)][0]:STEPS[step][0]))}
+function pixels(full){sharp=full;
+  const most=Math.sqrt(8e6/(innerWidth*innerHeight)), still=smooth?devicePixelRatio:Math.max(2,devicePixelRatio);
+  R.setPixelRatio(full?soft?1:Math.min(still,3,Math.max(1,most)):Math.min(devicePixelRatio,STEPS[step][0]))}
 function size(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.setViewOffset(innerWidth,innerHeight,0,Math.min(60,innerHeight*.06),innerWidth,innerHeight);cam.updateProjectionMatrix();dirty=true} addEventListener('resize',size); pixels(true); size();
-function lod(){const far=STEPS[step][1]; for(const [m,s,r] of blocks) m.visible=r===3||cam.position.distanceTo(s.center)-s.radius<RANGE[r]*far}
+function lod(){const far=STEPS[step][1]; for(const [m,s,r] of blocks){const d=cam.position.distanceTo(s.center);
+  m.visible=r===3||d-s.radius<RANGE[r]*far; m.renderOrder=m.material.transparent?-d:d}} // nearest first, so hidden parts cost nothing
 let baked=false;
 function draw(){
   if(R.shadowMap.needsUpdate) for(const b of blocks) b[0].visible=true; // shadows are baked once, with everything in place
   else lod();
-  baked=R.shadowMap.needsUpdate; sky.position.copy(cam.position); R.render(scene,cam); if(baked){lod();R.render(scene,cam)}
+  baked=R.shadowMap.needsUpdate; sky.position.copy(cam.position); R.render(scene,cam); if(baked){U.sh.value=moon.shadow.map.texture;U.shM.value.copy(moon.shadow.matrix);lod();R.render(scene,cam)}
 }
 ctl.addEventListener('change',()=>{dirty=true});
 addEventListener('focus',()=>{fails.fill(0)});
@@ -164,11 +198,11 @@ function frame(n){
   if(fly){const u=Math.min(1,(n-fly.s)/1400),e=u*u*(3-2*u);cam.position.lerpVectors(fly.p0,fly.p1,e);ctl.target.lerpVectors(fly.t0,fly.t1,e);if(u===1)fly=null;dirty=true}
   ctl.update();
   if(!dirty){ // nothing moved: draw one sharp picture, then stop working
-    if(rest>=0&&(rest+=dt)>250){rest=-1; if(!sharp){pixels(true);draw()}}
+    if(rest>=0&&(rest+=dt)>120){rest=-1; if(!sharp){pixels(true);draw()}}
     times=[]; return;
   }
   dirty=false; rest=0; if(!still) time.value=n/1000;
-  if(sharp&&step>0) pixels(false);
+  if(sharp&&(step>0||!smooth||devicePixelRatio>1.5)) pixels(false);
   draw();
   if(dt>700||baked){times=[];baked=false;return}
   times.push(dt); const n2=times.length; if(n2<6) return;
@@ -177,5 +211,5 @@ function frame(n){
   else if(n2>=45){if(mid<18&&step>0&&fails[step-1]<2){step--; pixels(false); draw()} times=[]}
 }
 go(VIEWS[HOME],true);
-load().then(S=>{build(S);mode(true);wait.remove();self.H={scene,gr,R,cam,ctl,VIEWS,at,go,lod,get step(){return step}};requestAnimationFrame(frame)}).catch(e=>{console.error(e);wait.textContent='The model could not load. Reload the page to try again.'});
+load().then(S=>{build(S);mode(true);wait.remove();self.H={SHADOW,scene,gr,R,cam,ctl,VIEWS,at,go,lod,get step(){return step}};requestAnimationFrame(frame)}).catch(e=>{console.error(e);wait.textContent='The model could not load. Reload the page to try again.'});
 }
