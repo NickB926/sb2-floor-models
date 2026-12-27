@@ -23,22 +23,40 @@ const G=[flat(new THREE.BoxGeometry(1,1,1)),wedge(),corner(),flat(new THREE.Icos
   flat(new THREE.CylinderGeometry(h,h,1,12).rotateZ(Math.PI/2)),flat(new THREE.CylinderGeometry(h,h,1,12)),flat(new THREE.CylinderGeometry(.12,h,1,6)),flat(new THREE.IcosahedronGeometry(h,0))]; // 7: small bulbs, fewer faces
 
 // Surface patterns, drawn once into one repeating picture (64 studs wide): stone, wood, paving, snow in its four channels.
+function rnd(n,seed){let x=seed*7919+13; const a=new Float32Array(n); for(let i=0;i<n;i++){x=(x*16807)%2147483647;a[i]=x/2147483647} return a}
+function noise(cx,cy,seed){const g=rnd(cx*cy,seed); return (u,v)=>{u*=cx;v*=cy; const x=Math.floor(u),y=Math.floor(v); let f=u-x,h=v-y; f=f*f*(3-2*f);h=h*h*(3-2*h);
+  const x1=(x+1)%cx,y0=y*cx,y1=((y+1)%cy)*cx; return (g[y0+x]*(1-f)+g[y0+x1]*f)*(1-h)+(g[y1+x]*(1-f)+g[y1+x1]*f)*h}}
+function repeating(out,N){const x=new THREE.DataTexture(out,N,N,THREE.RGBAFormat); x.wrapS=x.wrapT=THREE.RepeatWrapping; x.magFilter=THREE.LinearFilter; x.minFilter=THREE.LinearMipmapLinearFilter; x.generateMipmaps=true; x.anisotropy=4; x.needsUpdate=true; return x}
+// Close-up detail, 8 studs wide so it stays crisp with the camera against a wall: chips and cracks, wood grain, grit, snow crust.
+function details(){
+  const N=512, out=new Uint8Array(N*N*4), speck=rnd(N*N,31);
+  const s1=noise(9,14,11),s2=noise(23,37,12),s3=noise(61,83,13),s4=noise(170,190,14),k2=noise(17,25,16);
+  const w1=noise(3,40,21),w2=noise(7,110,22),w3=noise(20,256,23),bend=noise(4,5,24), c1=noise(150,150,26), g1=noise(40,40,25);
+  const crack=(x,t)=>Math.min(1,Math.abs(x-.5)/t);
+  for(let j=0,o=0;j<N;j++) for(let i=0;i<N;i++,o+=4){
+    const u=i/N,v=j/N,q=speck[o>>2]-.5, fine=s4(u,v)-.5, mid=s3(u,v)-.5;
+    const some=Math.max(0,Math.min(1,(s1(u,v)-.55)*5)), cr=1-.3*some*(1-crack(k2(u,v)+mid*.12,.03)); // short, faint cracks here and there
+    const stone=(1.04+(s1(u,v)-.5)*.16+(s2(u,v)-.5)*.3+mid*.34+fine*.3+q*.12)*cr;
+    const v2=(v+bend(u,v)*.05)%1, wood=(1.03+(w1(u,v2)-.5)*.35+(w2(u,v2)-.5)*.4+(w3(u,v)-.5)*.28+q*.08)*(.6+.4*crack(w1(u,v2),.05));
+    const grit=1+(g1(u,v)-.5)*.16+mid*.2+(c1(u,v)-.5)*.28+q*.16, snow=1+(g1(u,v)-.5)*.05+(c1(u,v)-.5)*.07+q*.07;
+    out[o]=Math.max(0,Math.min(255,stone*127)); out[o+1]=Math.max(0,Math.min(255,wood*127)); out[o+2]=Math.min(255,grit*127); out[o+3]=Math.min(255,snow*127);
+  }
+  return repeating(out,N);
+}
 function patterns(){
-  const N=1024, out=new Uint8Array(N*N*4), rnd=(n,seed)=>{let x=seed*7919+13; const a=new Float32Array(n); for(let i=0;i<n;i++){x=(x*16807)%2147483647;a[i]=x/2147483647} return a};
-  const noise=(cx,cy,seed)=>{const g=rnd(cx*cy,seed); return (u,v)=>{u*=cx;v*=cy; const x=Math.floor(u),y=Math.floor(v); let f=u-x,h=v-y; f=f*f*(3-2*f);h=h*h*(3-2*h);
-    const x1=(x+1)%cx,y0=y*cx,y1=((y+1)%cy)*cx; return (g[y0+x]*(1-f)+g[y0+x1]*f)*(1-h)+(g[y1+x]*(1-f)+g[y1+x1]*f)*h}};
+  const N=1024, out=new Uint8Array(N*N*4);
   const a=noise(45,45,1), b=noise(147,147,2), w=noise(38,320,3), n=noise(51,51,4), C=27, px=rnd(C*C,5), py=rnd(C*C,6), tone=rnd(C*C,7);
   for(let j=0,o=0;j<N;j++) for(let i=0;i<N;i++,o+=4){
     const u=i/N,v=j/N, gx=u*C,gy=v*C,ix=Math.floor(gx),iy=Math.floor(gy); let d1=9,d2=9,t=0;
     for(let y=iy-1;y<iy+2;y++) for(let x=ix-1;x<ix+2;x++){const k=((y+C)%C)*C+(x+C)%C, dx=x+.15+.7*px[k]-gx, dy=y+.15+.7*py[k]-gy, d=dx*dx+dy*dy; if(d<d1){d2=d1;d1=d;t=tone[k]}else if(d<d2)d2=d}
-    let e=Math.min(1,Math.max(0,(Math.sqrt(d2)-Math.sqrt(d1)-.02)/.14)); e=e*e*(3-2*e);
+    let e=Math.min(1,Math.max(0,(Math.sqrt(d2)-Math.sqrt(d1)-.025)/.09)); e=e*e*(3-2*e);
     out[o]=(.8+.4*a(u,v)*(.6+.8*b(u,v)))*159; out[o+1]=(.86+.28*w(u,v))*159; out[o+2]=(.62+.38*e)*(.85+.3*t)*159; out[o+3]=(.95+.08*n(u,v))*159;
   }
-  const x=new THREE.DataTexture(out,N,N,THREE.RGBAFormat); x.wrapS=x.wrapT=THREE.RepeatWrapping; x.magFilter=THREE.LinearFilter; x.minFilter=THREE.LinearMipmapLinearFilter; x.generateMipmaps=true; x.anisotropy=4; x.needsUpdate=true; return x;
+  return repeating(out,N);
 }
 const SHADOW=matchMedia('(pointer:coarse)').matches?2048:4096;
 // One light shader for everything: sky and moon light per corner, then one look-up each for pattern, lamp light and moon shadow.
-const U={glow:{value:null},on:{value:1},pat:{value:patterns()},sh:{value:null},shM:{value:new THREE.Matrix4},moon:{value:new THREE.Vector3},fogC:{value:new THREE.Color(HORIZON)}}, on=U.on, glow=U.glow;
+const U={glow:{value:null},on:{value:1},pat:{value:patterns()},fin:{value:details()},sh:{value:null},shM:{value:new THREE.Matrix4},moon:{value:new THREE.Vector3},fogC:{value:new THREE.Color(HORIZON)}}, on=U.on, glow=U.glow;
 const matte=o=>new THREE.ShaderMaterial({...o,uniforms:U,vertexShader:`
 attribute float mat; uniform mat4 shM; uniform vec3 moon; uniform float on;
 varying vec3 vC,vM,vS; varying vec4 vP; varying vec4 vU; varying vec2 vF;
@@ -59,17 +77,18 @@ void main(){
   vM=c*vec3(.851,.894,1.)*.62*max(dot(n,moon),0.);
   vec4 s=shM*vec4(w.xyz+n*.6,1.); vS=s.xyz; vS.z-=.0006;
   vec3 a=abs(n); vec2 u=a.y>.6?w.xz:(a.x>a.z?w.zy:w.xy);
-  float m=mat+.5; vP=vec4(m>1.&&m<2.,m>2.&&m<3.,m>3.&&m<4.&&a.y>.6,m>4.&&m<5.); // which pattern
-  float plain=m>3.&&m<4.&&a.y<=.6?.75:1.-dot(vP,vec4(1.));
+  float m=mat+.5; if(m>8.?a.y>.6:m>7.) u=u.yx; // upright posts, and boards lying the other way: turn the grain along them
+  vP=vec4(m>1.&&m<2.,(m>2.&&m<3.)||m>7.,m>3.&&m<4.&&a.y>.6,m>4.&&m<5.); // which pattern
+  float plain=1.-dot(vP,vec4(1.)); if(m>3.&&m<4.&&a.y<=.6){vP.x=.87;plain=0.;}
   vU=vec4(u/64.,(w.xz+350.)/800.); 
   vec4 v=viewMatrix*w; vF=vec2(-v.z,plain); vG=c*on*(.55+.45*max(n.y,0.)); vH=w.y; gl_Position=projectionMatrix*v;
 }`.replace('varying vec2 vF;','varying vec2 vF; varying vec3 vG; varying float vH;'),fragmentShader:`
 varying vec3 vC,vM,vS,vG; varying vec4 vP,vU; varying vec2 vF; varying float vH;
-uniform sampler2D glow,pat,sh; uniform vec3 fogC; uniform float opacity;
+uniform sampler2D glow,pat,fin,sh; uniform vec3 fogC; uniform float opacity;
 const vec4 K=vec4(1./(256.*256.*256.),1./(256.*256.),1./256.,1.)*(255./256.);
 float lit(vec2 p){return step(vS.z,dot(texture2D(sh,p),K));}
 void main(){
-  float d=dot(texture2D(pat,vU.xy),vP)*1.6037+vF.y;
+  float d=dot(texture2D(pat,vU.xy),vP)*dot(texture2D(fin,vU.xy*8.),vP)*3.22+vF.y;
   vec3 c=vC;
   if(vM.b>.004){ vec2 t=vS.xy*SHN-.5,f=fract(t); t=(floor(t)+.5)/SHN; float e=1./SHN;
     c+=vM*mix(mix(lit(t),lit(t+vec2(e,0.)),f.x),mix(lit(t+vec2(0.,e)),lit(t+e),f.x),f.y); }
@@ -103,6 +122,7 @@ function build(S){
       const o=i*9,z=P[o+7]*3,r=P[o+8]*4; p.set(P[o+4],P[o+5],P[o+6]).multiplyScalar(.02);
       s.set(S.sizes[z],S.sizes[z+1],S.sizes[z+2]).multiplyScalar(.02); if(sh===3||sh===7){const d=Math.min(s.x,s.y,s.z);s.set(d,d,d)}
       q.set(S.rots[r],S.rots[r+1],S.rots[r+2],S.rots[r+3]).normalize(); M.compose(p,q,s); if(over!==null) c.set(over); else c.copy(col[P[o+1]]);
+      let look=mm; if(mm===2){v.set(s.x>=s.y&&s.x>=s.z?1:0,s.y>s.x&&s.y>=s.z?1:0,s.z>s.x&&s.z>s.y?1:0).applyQuaternion(q); look=Math.abs(v.y)>.7?7:Math.abs(v.z)>Math.abs(v.x)?8:2}
       const gp=G[sh].attributes.position, gn=G[sh].attributes.normal;
       const quad=tri[sh]===2; // box sides share corners: four points in place of six
       for(const f of faces(sh,mask)) for(let j=f*3;j<f*3+3;j++){
@@ -110,7 +130,7 @@ function build(S){
         ind[x++]=w;
         v.fromBufferAttribute(gp,j).applyMatrix4(M).toArray(pos,w*3);
         v.fromBufferAttribute(gn,j).divide(s).normalize().applyQuaternion(q); nor[w*4]=v.x*127;nor[w*4+1]=v.y*127;nor[w*4+2]=v.z*127;
-        cl[w*4]=c.r*255;cl[w*4+1]=c.g*255;cl[w*4+2]=c.b*255;cl[w*4+3]=255; mat[w++]=mm;
+        cl[w*4]=c.r*255;cl[w*4+1]=c.g*255;cl[w*4+2]=c.b*255;cl[w*4+3]=255; mat[w++]=look;
       }
     }
     const geo=new THREE.BufferGeometry; geo.setAttribute('position',new THREE.BufferAttribute(pos,3)); geo.setAttribute('normal',new THREE.BufferAttribute(nor,4,true));
