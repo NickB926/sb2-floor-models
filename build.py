@@ -31,6 +31,7 @@ for m in M:
 </body></html>
 ''')
 cards = ''.join(f'<a class="card" href="{m["slug"]}/"><img src="{m["slug"]}/cover.jpg" alt="" width="1600" height="900"><span><b>{e(m["title"])}</b><i>{e(m["where"])}</i>{e(m["about"])}</span></a>\n' for m in M)
+cards += '<a class="card" href="weapon-grips/"><img src="weapon-grips/cover.jpg" alt="" width="1600" height="900"><span><b>Weapons that are held wrong</b><i>Swordburst 2, all floors</i>887 weapons checked in the hand and put away, with pictures of the odd ones.</span></a>\n'
 open('index.html', 'w', encoding='utf8', newline='\n').write(head('Swordburst 2 floors in 3D', 'Fan-made floor revamps you can spin around in your browser.', BASE, BASE + M[0]['slug'] + '/cover.jpg', '') + f'''<body class="home">
 <main><h1>Swordburst 2 floors in 3D</h1><p>Fan-made floor revamps. Open one and spin it around, on a computer or a phone.</p>
 <div class="cards">
